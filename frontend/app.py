@@ -2,6 +2,13 @@
 
 import json
 from pathlib import Path
+import sys
+import textwrap
+
+# Allow `streamlit run frontend/app.py` from the repository root.
+ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
 import altair as alt
 import joblib
@@ -13,10 +20,13 @@ import torch
 from PIL import Image
 from streamlit_javascript import st_javascript
 
-from predict import predict_clinical, predict_image
-from src.auth import login, logout, signup, validate_token
-from src.config import ROOT_DIR, load_config
-from src.models.image_model import build_image_model
+from backend.predict import predict_clinical, predict_image
+from backend.auth import login, logout, signup, validate_token
+from backend.config import load_config
+from backend.explainability import clinical_shap_values
+from backend.medgemma import generate_diet_plan
+from backend.reporting import build_pdf_report
+from model.image_model import build_image_model
 
 # ── Page config ──────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -534,8 +544,8 @@ div[data-testid="stHorizontalBlock"]:has(.nav-brand-inline) .stButton > button:a
     font-size: 0.82rem;
     color: #64748b;
 }
-.liver-compare-card.nafld { border-top: 4px solid #ef4444; }
-.liver-compare-card.non-nafld { border-top: 4px solid #10b981; }
+.liver-compare-card.NAFLD { border-top: 4px solid #ef4444; }
+.liver-compare-card.non-NAFLD { border-top: 4px solid #10b981; }
 
 /* About page — full width */
 .about-hero {
@@ -670,6 +680,32 @@ div[data-testid="stHorizontalBlock"]:has(.nav-brand-inline) .stButton > button:a
     line-height: 1.7;
 }
 .about-disclaimer strong { color: #c2410c; }
+
+.about-grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px;
+    width: 100%;
+    box-sizing: border-box;
+    margin: 20px 0;
+}
+
+.about-grid-3 .about-tile {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 24px;
+    height: 100%;
+    overflow-wrap: break-word;
+    word-break: normal;
+}
+
+@media (max-width: 768px) {
+    .about-grid-3 {
+        grid-template-columns: 1fr;
+    }
+}
+
 </style>
 <script>
 document.addEventListener('click', function(e) {
@@ -775,24 +811,120 @@ def render_result_card(result: dict):
         st.markdown(
             f"""
             <div class="advice-card zoom-card">
-                <h4>💡 Recommended Solutions & Lifestyle Changes</h4>
+                <h4> Recommendations</h4>
                 <ul>{items}</ul>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
+def render_doctor_disclaimer(result: dict) -> None:
+    """Render the mandatory medical disclaimer as the final result block."""
     doctor_msg = result.get("doctor_consult")
     if doctor_msg:
         st.markdown(
             f"""
             <div class="doctor-alert zoom-card">
-                <strong>⚕️ Important — Consult a Doctor</strong><br>
+                <strong> Important — Consult a Doctor</strong><br>
                 {doctor_msg}
             </div>
             """,
             unsafe_allow_html=True,
         )
+
+
+def render_pdf_download(
+    *,
+    mode: str,
+    result: dict,
+    diet_plan: dict,
+    clinical_inputs: dict | None = None,
+    image_filename: str | None = None,
+) -> None:
+    """Offer the result report without coupling PDF construction to UI rendering."""
+    try:
+        pdf_data = build_pdf_report(
+            mode=mode,
+            result=result,
+            diet_plan=diet_plan,
+            displayed_probability=display_probability(result["probability"]),
+            clinical_inputs=clinical_inputs,
+            image_filename=image_filename,
+        )
+    except Exception as exc:
+        st.error(f"The PDF report could not be generated: {exc}")
+        return
+    filename = f"NAFLD_{mode.lower()}_report.pdf"
+    st.download_button(
+        "Download PDF Report",
+        data=pdf_data,
+        file_name=filename,
+        mime="application/pdf",
+        type="primary",
+        use_container_width=True,
+    )
+
+
+
+def render_diet_plan(plan: dict) -> None:
+    """Render personalized diet plan once."""
+
+    source = plan.get("source", "Nutrition guidance")
+
+    with st.expander(
+        f"Personalised diet plan · {source}",
+        expanded=True
+    ):
+
+        # Assessment
+        assessment = plan.get("summary", "").strip()
+
+        if assessment:
+            st.markdown("### Personalized assessment")
+            st.write(assessment)
+
+        # Meals
+        meals = plan.get("meals", {})
+
+        if meals:
+            st.markdown("### Meal plan")
+
+            for meal in ["Breakfast", "Lunch", "Dinner", "Snacks"]:
+                if meal in meals:
+                    st.markdown(f"**{meal}**")
+                    st.write(meals[meal])
+
+        # Avoid
+        avoid = plan.get("avoid", "").strip()
+
+        if avoid:
+            st.markdown("### Limit / avoid")
+            st.write(avoid)
+
+        # Safety
+        safety_note = plan.get("safety_note", "").strip()
+
+        if safety_note:
+            st.caption(safety_note)
+
+        # Status
+        if plan.get("llm_status"):
+            st.caption(
+                f"LLM status: {plan['llm_status']}"
+            )
+
+
+def render_clinical_shap(model, patient: dict) -> None:
+    """Show model-agnostic SHAP contributions for the submitted patient data."""
+    with st.expander(" Why this clinical prediction? (SHAP)", expanded=True):
+        try:
+            explanation = clinical_shap_values(model, patient)
+            top_features = explanation.head(8).copy()
+            st.caption("Positive values push the model toward NAFLD; negative values push it toward Non-NAFLD. These explain the model, not medical causation.")
+            st.bar_chart(top_features.set_index("Feature")["SHAP value"])
+            st.dataframe(top_features, use_container_width=True, hide_index=True)
+        except Exception as exc:
+            st.warning(f"SHAP explanation could not be generated: {exc}")
 
 
 def stat_card(label, value, sub="", style="accent"):
@@ -816,7 +948,7 @@ def save_auth_to_browser(token: str) -> None:
     components.html(
         f"""
         <script>
-        localStorage.setItem("nafld_auth", "{token}");
+        localStorage.setItem("NAFLD_auth", "{token}");
         </script>
         """,
         height=0,
@@ -827,7 +959,7 @@ def clear_auth_from_browser() -> None:
     components.html(
         """
         <script>
-        localStorage.removeItem("nafld_auth");
+        localStorage.removeItem("NAFLD_auth");
         </script>
         """,
         height=0,
@@ -840,7 +972,7 @@ def try_restore_session() -> None:
         return
 
     if not st.session_state.get("auth_lookup_done"):
-        token = st_javascript("localStorage.getItem('nafld_auth')", key="read_nafld_auth")
+        token = st_javascript("localStorage.getItem('NAFLD_auth')", key="read_NAFLD_auth")
         if token is None:
             return
         st.session_state.auth_lookup_done = True
@@ -859,7 +991,7 @@ def show_auth_page() -> None:
         """
         <div class="auth-wrap">
             <div class="auth-card zoom-card">
-                <div class="auth-title">🫀 Welcome Back</div>
+                <div class="auth-title"> Welcome Back</div>
                 <div class="auth-sub">Login or sign up to access clinical analysis, ultrasound scan & more</div>
             </div>
         </div>
@@ -919,16 +1051,16 @@ try_restore_session()
 if st.session_state.active_page in PROTECTED_PAGES and not st.session_state.authenticated:
     st.session_state.active_page = "auth"
 
-NAV_ITEMS = [("home", "🏠 Home")]
+NAV_ITEMS = [("home", " Home")]
 if st.session_state.authenticated:
     NAV_ITEMS += [
-        ("clinical", "🩺 Clinical"),
-        ("ultrasound", "📷 Ultrasound"),
-        ("analytics", "📊 Analytics"),
-        ("about", "ℹ️ About"),
+        ("clinical", " Clinical"),
+        ("ultrasound", " Ultrasound"),
+        ("analytics", " Analytics"),
+        ("about", " About"),
     ]
 else:
-    NAV_ITEMS.append(("auth", "🔐 Login / Sign Up"))
+    NAV_ITEMS.append(("auth", " Login / Sign Up"))
 
 nav_col_weights = [2.2] + [1] * len(NAV_ITEMS)
 if st.session_state.authenticated:
@@ -938,9 +1070,9 @@ nav_cols = st.columns(nav_col_weights, gap="small")
 with nav_cols[0]:
     if st.session_state.authenticated:
         user_name = st.session_state.user.get("name", "User")
-        brand = f'🫀 <span>NAFLD</span> AI · {user_name}'
+        brand = f' <span>NAFLD</span> AI · {user_name}'
     else:
-        brand = '🫀 <span>NAFLD</span> AI Diagnostics'
+        brand = ' <span>NAFLD</span> AI Diagnostics'
     st.markdown(f'<div class="nav-brand-inline">{brand}</div>', unsafe_allow_html=True)
 
 for idx, (page_key, page_label) in enumerate(NAV_ITEMS):
@@ -978,22 +1110,22 @@ elif page == "home":
         """
         <div class="hero zoom-card">
             <div class="hero-badge">Liver Health · AI Screening Platform</div>
-            <h1>Non-Alcoholic Fatty Liver Disease (NAFLD) Detection</h1>
+            <h1> Non Alcoholic Fatty Liver Disease Prediction.(NAFLD) Detection</h1>
             <p>An intelligent screening system that analyzes clinical biomarkers and liver ultrasound
             images to help identify fatty liver disease early — before serious complications develop.</p>
             <div class="hero-tags">
-                <span class="hero-tag">🩺 Clinical Biomarkers</span>
-                <span class="hero-tag">📷 Ultrasound Imaging</span>
-                <span class="hero-tag">🤖 Machine Learning</span>
-                <span class="hero-tag">⚡ Instant Results</span>
+                <span class="hero-tag"> Clinical Biomarkers</span>
+                <span class="hero-tag"> Ultrasound Imaging</span>
+                <span class="hero-tag"> Machine Learning</span>
+                <span class="hero-tag"> Instant Results</span>
             </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    fatty_img = ROOT_DIR / "assets" / "liver_samples" / "fatty_liver.jpg"
-    non_fatty_img = ROOT_DIR / "assets" / "liver_samples" / "non_fatty_liver.jpg"
+    fatty_img = ROOT_DIR / "dataset" / "samples" / "fatty_liver.jpg"
+    non_fatty_img = ROOT_DIR / "dataset" / "samples" / "non_fatty_liver.jpg"
     if fatty_img.exists() and non_fatty_img.exists():
         st.markdown('<p class="section-title">Ultrasound Comparison</p>', unsafe_allow_html=True)
         st.markdown(
@@ -1005,8 +1137,8 @@ elif page == "home":
             st.image(str(fatty_img), caption="Fatty Liver (NAFLD)", use_container_width=True)
             st.markdown(
                 """
-                <div class="liver-compare-card zoom-card nafld">
-                    <h4>🔴 Fatty Liver (NAFLD)</h4>
+                <div class="liver-compare-card zoom-card NAFLD">
+                    <h4> Fatty Liver (NAFLD)</h4>
                     <p>Increased echogenicity (bright liver) with blurred vessel borders on ultrasound</p>
                 </div>
                 """,
@@ -1016,8 +1148,8 @@ elif page == "home":
             st.image(str(non_fatty_img), caption="Non-Fatty Liver (Healthy)", use_container_width=True)
             st.markdown(
                 """
-                <div class="liver-compare-card zoom-card non-nafld">
-                    <h4>🟢 Non-Fatty Liver (Healthy)</h4>
+                <div class="liver-compare-card zoom-card non-NAFLD">
+                    <h4> Non-Fatty Liver (Healthy)</h4>
                     <p>Normal liver echotexture with clear vascular pattern and homogeneous appearance</p>
                 </div>
                 """,
@@ -1029,7 +1161,7 @@ elif page == "home":
         <div class="disease-banner zoom-card">
             <h2>What is NAFLD?</h2>
             <p>
-                <strong>Non-Alcoholic Fatty Liver Disease (NAFLD)</strong> is a condition where excess fat
+                <strong> Non Alcoholic Fatty Liver Disease Prediction.(NAFLD)</strong> is a condition where excess fat
                 builds up in the liver of people who drink little or no alcohol. It is one of the most common
                 chronic liver diseases worldwide, affecting nearly <strong>25–30% of the global population</strong>.
                 NAFLD often develops silently with no obvious symptoms in early stages, making early detection
@@ -1045,7 +1177,7 @@ elif page == "home":
         st.markdown(
             """
             <div class="info-card zoom-card">
-                <h3>⚠️ Common Symptoms</h3>
+                <h3> Common Symptoms</h3>
                 <ul>
                     <li>Fatigue and general weakness</li>
                     <li>Discomfort in upper right abdomen</li>
@@ -1061,7 +1193,7 @@ elif page == "home":
         st.markdown(
             """
             <div class="info-card zoom-card">
-                <h3>🔍 Risk Factors</h3>
+                <h3> Risk Factors</h3>
                 <ul>
                     <li>Obesity and high BMI</li>
                     <li>Type 2 Diabetes</li>
@@ -1077,7 +1209,7 @@ elif page == "home":
         st.markdown(
             """
             <div class="info-card zoom-card">
-                <h3>🛡️ Prevention Tips</h3>
+                <h3> Prevention Tips</h3>
                 <ul>
                     <li>Maintain healthy body weight</li>
                     <li>Regular physical exercise</li>
@@ -1094,7 +1226,7 @@ elif page == "home":
     st.markdown(
         """
         <div class="info-card zoom-card" style="margin-bottom:1.5rem;">
-            <h3>📈 Disease Progression Stages</h3>
+            <h3> Disease Progression Stages</h3>
             <p style="margin-bottom:0.75rem;">NAFLD can progress through several stages if left untreated:</p>
             <span class="stage-pill"><strong>Stage 1:</strong> Simple Steatosis (fat accumulation)</span>
             <span class="stage-pill"><strong>Stage 2:</strong> NASH (inflammation)</span>
@@ -1179,7 +1311,7 @@ elif page == "home":
 
     if not st.session_state.authenticated:
         st.markdown("<br>", unsafe_allow_html=True)
-        st.info("🔐 Login or sign up to access Clinical Analysis, Ultrasound Scan, and more.")
+        st.info(" Login or sign up to access Clinical Analysis, Ultrasound Scan, and more.")
         if st.button("Continue to Login / Sign Up", type="primary", use_container_width=True):
             st.session_state.active_page = "auth"
             st.rerun()
@@ -1205,45 +1337,45 @@ elif page == "clinical":
         st.error("Clinical model not found. Run `python train_clinical.py` first.")
     else:
         if best_name:
-            st.success(f"Active model: **{best_name.replace('_', ' ').title()}** · Accuracy: **{best_acc:.1%}**")
+            st.success(f"Active model: **{best_name.replace('_', ' ').title()}**")
 
-        with st.form("clinical_form", clear_on_submit=False):
-            st.markdown('<div class="form-panel">', unsafe_allow_html=True)
+        with st.container(border=True):
+            with st.form("clinical_form", clear_on_submit=False):
 
-            st.markdown("**👤 Demographics**")
-            d1, d2, d3 = st.columns(3)
-            with d1:
+              st.markdown(" Demographics ")
+              d1, d2, d3 = st.columns(3)
+              with d1:
                 age = st.number_input("Age (years)", 18, 100, 50)
                 gender = st.selectbox("Gender", ["Female (0)", "Male (1)"])
-            with d2:
+              with d2:
                 bmi = st.number_input("BMI (kg/m²)", 15.0, 50.0, 28.0, step=0.1)
                 weight = st.number_input("Weight (kg)", 40.0, 150.0, 75.0, step=0.1)
-            with d3:
+              with d3:
                 height = st.number_input("Height (cm)", 140.0, 200.0, 165.0, step=0.1)
                 diabetes = st.selectbox("Diabetes History", ["No (0)", "Yes (1)"])
 
-            st.markdown("**🩸 Blood Pressure**")
-            bp1, bp2 = st.columns(2)
-            with bp1:
+              st.markdown(" Blood Pressure")
+              bp1, bp2 = st.columns(2)
+              with bp1:
                 systolic = st.number_input("Systolic BP (mmHg)", 80, 200, 120)
-            with bp2:
+              with bp2:
                 diastolic = st.number_input("Diastolic BP (mmHg)", 50, 130, 80)
 
-            st.markdown("**🔬 Laboratory Results**")
-            l1, l2, l3 = st.columns(3)
-            with l1:
+              st.markdown("Laboratory Results")
+              l1, l2, l3 = st.columns(3)
+              with l1:
                 glucose = st.number_input("Glucose (mg/dL)", 50.0, 300.0, 95.0)
                 cholesterol = st.number_input("Cholesterol (mg/dL)", 100.0, 350.0, 200.0)
                 triglycerides = st.number_input("Triglycerides (mg/dL)", 30.0, 500.0, 150.0)
-            with l2:
+              with l2:
                 alt_val = st.number_input("ALT (U/L)", 5.0, 200.0, 30.0)
                 ast_val = st.number_input("AST (U/L)", 5.0, 200.0, 25.0)
                 bilirubin = st.number_input("Bilirubin (mg/dL)", 0.1, 5.0, 0.8, step=0.01)
-            with l3:
+              with l3:
                 albumin = st.number_input("Albumin (g/dL)", 2.0, 6.0, 4.2, step=0.01)
 
-            st.markdown("</div>", unsafe_allow_html=True)
-            submitted = st.form_submit_button("🔍 Analyze Patient Data", type="primary", use_container_width=True)
+              st.markdown("</div>", unsafe_allow_html=True)
+              submitted = st.form_submit_button(" Analyze Patient Data", type="primary", use_container_width=True)
 
         if submitted:
             patient = {
@@ -1258,9 +1390,18 @@ elif page == "clinical":
             result = predict_clinical(clinical_model, patient)
             st.markdown("---")
             render_result_card(result)
-
-            with st.expander("View entered data"):
-                st.dataframe(pd.DataFrame([patient]).T.rename(columns={0: "Value"}), use_container_width=True)
+            render_clinical_shap(clinical_model, patient)
+            diet_plan = generate_diet_plan(result, patient)
+            print("DIET PLAN GENERATED ONCE")
+            print(diet_plan)
+            render_diet_plan(diet_plan)
+            render_pdf_download(
+                mode="Clinical",
+                result=result,
+                diet_plan=diet_plan,
+                clinical_inputs=patient,
+            )
+            render_doctor_disclaimer(result)
 
 
 elif page == "ultrasound":
@@ -1275,7 +1416,7 @@ elif page == "ultrasound":
         """,
         unsafe_allow_html=True,
     )
-    st.warning("⚠️ Upload only liver ultrasound scans. Face photos and random images are rejected automatically.")
+    st.warning(" Upload only liver ultrasound scans. Face photos and random images are rejected automatically.")
 
     model_path = models_dir / "image_model.pt"
     model_mtime = model_path.stat().st_mtime if model_path.exists() else 0.0
@@ -1296,7 +1437,7 @@ elif page == "ultrasound":
             )
             if uploaded is None:
                 st.markdown(
-                    '<div class="upload-hint">📁 Drag & drop or click to upload<br><small>JPG · PNG · Max recommended 10MB</small></div>',
+                    '<div class="upload-hint"> Drag & drop or click to upload<br><small>JPG · PNG · Max recommended 10MB</small></div>',
                     unsafe_allow_html=True,
                 )
             else:
@@ -1311,29 +1452,19 @@ elif page == "ultrasound":
                     result = predict_image(image_model, str(temp_path), img_size, device)
                     temp_path.unlink(missing_ok=True)
                 render_result_card(result)
-
-                img_m = load_metrics("image")
-                if img_m:
-                    st.markdown("**Model Performance**")
-                    m1, m2, m3 = st.columns(3)
-                    m1.metric("Accuracy", f"{img_m['accuracy']:.1%}")
-                    m2.metric("F1 Score", f"{img_m['f1']:.1%}")
-                    m3.metric("ROC-AUC", f"{img_m['roc_auc']:.1%}")
+                if result.get("valid_input"):
+                    diet_plan = generate_diet_plan(result)
+                    render_diet_plan(diet_plan)
+                    render_pdf_download(
+                        mode="Ultrasound",
+                        result=result,
+                        diet_plan=diet_plan,
+                        image_filename=uploaded.name,
+                    )
+                    render_doctor_disclaimer(result)
 
 
 elif page == "analytics":
-    st.markdown(
-        """
-        <div class="page-header zoom-card">
-            <p class="section-title" style="margin:0;">Model Analytics</p>
-            <p class="section-sub" style="margin:0.5rem 0 0 0;">
-                Performance metrics and comparison across all trained models
-            </p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
     comparison = load_model_comparison()
     img_m = load_metrics("image")
     clin_m = load_metrics("clinical")
@@ -1413,30 +1544,28 @@ elif page == "about":
         <div class="about-hero zoom-card">
             <h1>About NAFLD AI Diagnostics</h1>
             <p>A comprehensive AI-powered platform for early detection and screening of
-            Non-Alcoholic Fatty Liver Disease — built with clinical machine learning
+            Metabolic dysfunction associated Liver Disease — built with clinical machine learning
             and deep learning ultrasound analysis to make liver health screening more accessible.</p>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
+    
     st.markdown(
         """
         <div class="about-grid-3">
             <div class="about-tile zoom-card">
-                <div class="icon">🎯</div>
                 <h3>Our Mission</h3>
                 <p>Enable early NAFLD detection before irreversible liver damage occurs,
                 using affordable AI screening accessible to patients and healthcare workers.</p>
             </div>
             <div class="about-tile zoom-card">
-                <div class="icon">🔬</div>
                 <h3>Dual-Modality AI</h3>
                 <p>Combines clinical biomarker analysis (blood tests, vitals) with liver
                 ultrasound imaging for more comprehensive fatty liver assessment.</p>
             </div>
             <div class="about-tile zoom-card">
-                <div class="icon">🛡️</div>
                 <h3>Patient Safety</h3>
                 <p>Provides screening guidance and lifestyle recommendations, always
                 directing users to consult qualified doctors for confirmed diagnosis.</p>
@@ -1446,11 +1575,12 @@ elif page == "about":
         unsafe_allow_html=True,
     )
 
+
     st.markdown(
         """
         <div class="about-section zoom-card">
-            <h2>🫀 What Problem We Solve</h2>
-            <p><strong>NAFLD (Non-Alcoholic Fatty Liver Disease)</strong> affects nearly 25–30% of the
+            <h2> What Problem We Solve</h2>
+            <p><strong>NAFLD </strong> affects nearly 25–30% of the
             global population, yet most cases go undetected because early stages show no symptoms.
             Fat accumulates in the liver without alcohol consumption, and if untreated can progress to
             NASH, fibrosis, and cirrhosis. Our platform helps identify at-risk individuals early
@@ -1496,7 +1626,7 @@ elif page == "about":
         st.markdown(
             f"""
             <div class="about-section zoom-card">
-                <h2>🧠 AI & Technology Stack</h2>
+                <h2> AI & Technology Stack</h2>
                 <p><strong>Clinical Module</strong></p>
                 <p>8 machine learning models are trained and compared automatically. The best
                 model by accuracy is selected for predictions.</p>
@@ -1528,7 +1658,7 @@ elif page == "about":
         st.markdown(
             """
             <div class="about-section zoom-card">
-                <h2>📂 Datasets Used</h2>
+                <h2> Datasets Used</h2>
                 <p><strong>Clinical Dataset</strong></p>
                 <ul>
                     <li>2,000 patient records with 15 biomarker features</li>
@@ -1548,43 +1678,30 @@ elif page == "about":
             unsafe_allow_html=True,
         )
 
-    feat1, feat2, feat3 = st.columns(3)
-    with feat1:
-        st.markdown(
-            """
+    
+    st.markdown(
+        """
+        <div class="about-grid-3">
             <div class="about-tile zoom-card">
-                <div class="icon">⚡</div>
                 <h3>Instant Results</h3>
                 <p>Real-time NAFLD risk prediction with probability scores and
                 color-coded risk levels (Low / Moderate / High).</p>
             </div>
-            """,
-            unsafe_allow_html=True,
-        )
-    with feat2:
-        st.markdown(
-            """
             <div class="about-tile zoom-card">
-                <div class="icon">💡</div>
                 <h3>Smart Recommendations</h3>
                 <p>Personalized lifestyle solutions, diet tips, and exercise guidance
                 based on prediction results and patient data.</p>
             </div>
-            """,
-            unsafe_allow_html=True,
-        )
-    with feat3:
-        st.markdown(
-            """
             <div class="about-tile zoom-card">
-                <div class="icon">🔐</div>
                 <h3>Secure Access</h3>
                 <p>User login with local session storage so returning users don't need
                 to re-enter credentials every time.</p>
             </div>
-            """,
-            unsafe_allow_html=True,
-        )
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
 
     if clin_metrics and img_metrics:
         st.markdown('<p class="section-title">Model Performance Summary</p>', unsafe_allow_html=True)
@@ -1610,7 +1727,7 @@ elif page == "about":
     st.markdown(
         """
         <div class="about-disclaimer zoom-card" style="margin-top:1.5rem;">
-            <strong>⚠️ Medical Disclaimer</strong><br><br>
+            <strong> Medical Disclaimer</strong><br><br>
             This platform is a <strong>research and educational screening tool only</strong>.
             It is NOT a medical device and must NOT be used as a substitute for professional
             medical diagnosis, treatment, or clinical decision-making. AI predictions may
@@ -1622,4 +1739,3 @@ elif page == "about":
         unsafe_allow_html=True,
     )
 
-st.markdown("</div>", unsafe_allow_html=True)

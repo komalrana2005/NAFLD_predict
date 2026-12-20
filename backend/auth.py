@@ -6,9 +6,9 @@ import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 
-from src.config import ROOT_DIR
+from backend.config import ROOT_DIR
 
-DATA_DIR = ROOT_DIR / "data"
+DATA_DIR = ROOT_DIR / "backend" / "storage"
 USERS_FILE = DATA_DIR / "users.json"
 TOKENS_FILE = DATA_DIR / "auth_tokens.json"
 

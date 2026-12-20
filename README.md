@@ -17,19 +17,20 @@ Age, Gender, BMI, Weight, Height, Glucose, Cholesterol, Triglycerides, ALT, AST,
 
 ```
 nafld/
+├── frontend/             # Streamlit user interface
+│   └── app.py
+├── backend/              # Auth, inference, reporting and shared services
+├── model/                # Model definitions and saved artifacts
+│   └── artifacts/        # Trained .joblib and .pt files
+├── training/             # Clinical and image training entry points
+├── dataset/              # Data loaders and sample ultrasound images
+├── results/              # Generated evaluation plots and reports
 ├── config.yaml           # Dataset paths and hyperparameters
-├── requirements.txt
-├── train_clinical.py     # Train XGBoost on clinical data
-├── train_image.py        # Train ResNet18 on ultrasound images
-├── predict.py            # CLI prediction
-├── app.py                # Streamlit web interface
-├── src/
-│   ├── data/             # Data loading pipelines
-│   ├── models/           # Model definitions
-│   └── evaluation.py     # Metrics and plots
-├── models/               # Saved models (after training)
-└── results/              # Evaluation plots and reports
+└── requirements.txt
 ```
+
+The full clinical and ultrasound datasets stay at the paths specified in
+`config.yaml`. Update that file if you move them into `dataset/`.
 
 ## Setup
 
@@ -51,34 +52,48 @@ Update `config.yaml` if your dataset paths differ.
 
 ```bash
 # Clinical model (~1-2 min, compares 8 models)
-python train_clinical.py
+python -m training.train_clinical
 
 # Swin Transformer image model (~15-30 min on CPU)
-python train_image.py
+python -m training.train_image
 ```
 
 ## Prediction
 
 ```bash
 # Clinical sample
-python predict.py --clinical
+python -m backend.predict --clinical
 
 # Ultrasound image
-python predict.py --image /path/to/ultrasound.jpg
+python -m backend.predict --image /path/to/ultrasound.jpg
 ```
 
 ## Web App
 
 ```bash
-streamlit run app.py
+streamlit run frontend/app.py
 ```
+
+## Explainability and diet guidance
+
+- Clinical predictions include SHAP feature contributions. Ultrasound results do not include SHAP explanations.
+- Every valid result includes a conservative diet plan. To generate that plan with MedGemma instead of the built-in fallback, run an OpenAI-compatible MedGemma server and set the following environment variables before starting Streamlit:
+
+## AI Integration (Groq)
+
+The application uses the Groq API for AI-powered explanations.
+
+Configure your API key using Streamlit secrets:
+
+```toml
+GROQ_API_KEY = "your_groq_api_key"
 
 ## Models
 
 | Model | Algorithm | Input | Selection |
 |-------|-----------|-------|-----------|
 | Clinical | Logistic Regression, Random Forest, XGBoost, Gradient Boosting, SVM, KNN, Decision Tree, Naive Bayes | 15 clinical features | Best accuracy auto-selected |
-| Image | Swin Transformer (transfer learning) | Ultrasound JPG | `swin_t` backbone |
+| Image | RESNET-18 | Ultrasound JPG |
 
 ## Disclaimer
 

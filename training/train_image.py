@@ -10,16 +10,16 @@ import torch.nn as nn
 from torch.optim import Adam
 from tqdm import tqdm
 
-from src.config import ROOT_DIR, load_config
-from src.data.imaging import create_dataloaders
-from src.evaluation import (
+from backend.config import ROOT_DIR, load_config
+from dataset.imaging import create_dataloaders
+from backend.evaluation import (
     compute_metrics,
     format_classification_report,
     plot_confusion_matrix,
     plot_roc_curve,
     save_metrics,
 )
-from src.models.image_model import build_image_model
+from model.image_model import build_image_model
 
 
 def evaluate(model, loader, device, criterion):

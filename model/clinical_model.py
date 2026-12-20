@@ -7,7 +7,7 @@ from sklearn.svm import SVC
 from sklearn.tree import DecisionTreeClassifier
 from xgboost import XGBClassifier
 
-from src.data.clinical import build_preprocessor
+from dataset.clinical import build_preprocessor
 
 CLINICAL_MODEL_TYPES = [
     "logistic_regression",

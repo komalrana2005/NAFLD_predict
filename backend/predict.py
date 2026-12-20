@@ -10,9 +10,9 @@ import torch
 from PIL import Image
 from torchvision import transforms
 
-from src.config import ROOT_DIR, load_config
-from src.data.clinical import FEATURE_COLUMNS
-from src.models.image_model import build_image_model
+from backend.config import ROOT_DIR, load_config
+from dataset.clinical import FEATURE_COLUMNS
+from model.image_model import build_image_model
 
 IMAGE_PROB_TEMPERATURE = 2.5
 

@@ -5,7 +5,7 @@ image_dirs:
   non_nafld: /Users/rohanjaswal/Downloads/BEHSOF/Non-NAFLD
 
 # Output
-models_dir: models
+models_dir: model/artifacts
 results_dir: results
 
 # Clinical model (all models compared; best accuracy auto-selected)
@@ -23,3 +23,19 @@ image:
   random_state: 42
   backbone: resnet18  # resnet18 works best from scratch on this dataset
   pretrained: true
+
+# Optional: point these environment variables at an OpenAI-compatible server
+# that serves MedGemma for personalised educational diet plans.
+# MEDGEMMA_API_URL=http://localhost:8000/v1/chat/completions
+# MEDGEMMA_MODEL=google/medgemma-27b-it
+# MEDGEMMA_API_KEY=your-secret-if-required
+
+# Optional Groq settings (used automatically when no runtime environment variable is set)
+llm:
+  provider: Groq
+  api_url: https://api.groq.com/openai/v1/chat/completions
+  model:   openai/gpt-oss-20b
+  
+
+
+  

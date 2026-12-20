@@ -1,6 +1,28 @@
+# Virtual environments
 venv/
-.cache/
+.venv/
+nafld_env/
+
+# Python cache
 __pycache__/
+**/__pycache__/
+*.py[cod]
+
+# Streamlit secrets and credentials
+.streamlit/secrets.toml
+.env
+.env.*
+!.env.example
+data/auth_tokens.json
+data/users.json
+backend/storage/*.json
+
+# Cache and temporary files
+.cache/
 results/
-*.pyc
+temp_upload.jpg
 .DS_Store
+
+# Generated temporary files
+*.log
+.streamlit/newsecrets.txt

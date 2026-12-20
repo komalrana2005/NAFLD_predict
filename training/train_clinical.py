@@ -7,16 +7,16 @@ from pathlib import Path
 import joblib
 import pandas as pd
 
-from src.config import ROOT_DIR, load_config
-from src.data.clinical import load_clinical_data, split_clinical_data
-from src.evaluation import (
+from backend.config import ROOT_DIR, load_config
+from dataset.clinical import load_clinical_data, split_clinical_data
+from backend.evaluation import (
     compute_metrics,
     format_classification_report,
     plot_confusion_matrix,
     plot_roc_curve,
     save_metrics,
 )
-from src.models.clinical_model import CLINICAL_MODEL_TYPES, build_clinical_model
+from model.clinical_model import CLINICAL_MODEL_TYPES, build_clinical_model
 
 
 def main():
